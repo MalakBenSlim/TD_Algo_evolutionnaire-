@@ -1,117 +1,140 @@
-import random
+import itertools
+import numpy as np
 
-#les cas possible de maintenance pour 1 & 2
-groupe1 = ['1100','0110','0011']
-#les cas possible de maintenance pour 3 & 4 & 5 & 6 & 7
-groupe2 = ['1000','0100','0010','0001']
+# ---------------------------------------------------------------------------
+# PSO pour la cédule de maintenance (maximiser la plus petite réserve de puissance)
+#
+# Encodage : chaque unité a une liste de blocs de 4 bits possibles (voir le cours).
+#   Une particule est un vecteur de 7 réels dans [0, 1[ (un par unité).
+#   Le réel x[u] est décodé en indice de bloc : indice = floor(x[u] * nb_blocs_possibles).
+#   => on ne produit que des blocs valides, donc jamais de cédule "illogique".
+# ---------------------------------------------------------------------------
 
-nombre_particule = 20      # nombre de particules
-max_iteration = 50         # nombre d'iterations
-w = 0.7                    # inertie
-c1 = 1.5                   # confiance en sa meilleure position (pbest)
-c2 = 1.5                   # confiance en la meilleure position du groupe (gbest)
+# Données du problème
+capacities = np.array([20, 15, 35, 40, 15, 15, 10])   # MW par unité
+demand = np.array([80, 90, 65, 70])                    # MW par intervalle
+total_capacity = capacities.sum()                      # 150 MW
 
-capacite_maximum = 150
-#capacité de chaque centrale electrique
-capacite = [20,15,35,40,15,15,10]
-#demande dans les 4 intervalles de l'année
-intervalle = [80,90,65,70]
-
-
-#nombre de choix possibles pour chaque centrale
-def nombre_choix(j):
-    if j < 2:
-        return len(groupe1)
-    return len(groupe2)
+# Maintenances possibles par unité (1 = en maintenance pendant l'intervalle)
+blocks_2 = [(1, 1, 0, 0), (0, 1, 1, 0), (0, 0, 1, 1)]            # unités 1 et 2 (2 intervalles)
+blocks_1 = [(1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)]  # unités 3 à 7 (1 intervalle)
+possible_blocks = [np.array(blocks_2), np.array(blocks_2)] + [np.array(blocks_1)] * 5
+n = len(capacities)  # nombre d'unités
 
 
-#une particule a 7 positions (une par centrale) : chaque position est un nombre
-#entre 0 et (nombre de choix - 1) ; on l'arrondit pour trouver le cas de maintenance
-#ex : position 1.7 -> arrondi 2 -> troisieme cas possible
-def decoder(position):
-    individu = []
-    for j in range(7):
-        indice = int(round(position[j]))
-        if j < 2:
-            individu.append(groupe1[indice])
-        else:
-            individu.append(groupe2[indice])
-    return individu
+def decode_schedule(x):
+    # Transforme le vecteur continu x en une matrice (unités x intervalles) de 0/1
+    rows = []
+    for u in range(n):
+        k = len(possible_blocks[u])
+        index = min(int(x[u] * k), k - 1)
+        rows.append(possible_blocks[u][index])
+    return np.array(rows)
 
 
-#fonction objectif : la plus petite reserve des 4 intervalles
-def reserve(position):
-    individu = decoder(position)
-    plus_petite = 1000
-    for k in range(4):                      # pour chaque intervalle
-        perdue = 0
-        for j in range(7):                  # pour chaque centrale
-            perdue += int(individu[j][k]) * capacite[j]
-        r = capacite_maximum - perdue - intervalle[k]
-        if r < plus_petite:
-            plus_petite = r
-    if plus_petite < 0:                     # reserve negative -> performance 0
-        return 0
-    return plus_petite
+def compute_reserves(schedule):
+    # Réserve par intervalle = capacité totale - puissance en maintenance - demande
+    power_in_maintenance = capacities @ schedule   # vecteur de taille 4
+    return total_capacity - power_in_maintenance - demand
 
 
-#pour creer une particule : position et vitesse au hasard
-def creation_particule():
-    position = []
-    vitesse = []
-    for j in range(7):
-        position.append(random.uniform(0, nombre_choix(j) - 1))
-        vitesse.append(random.uniform(-1, 1))
-    return position, vitesse
+def objective_function(x):
+    # On minimise l'opposé de la plus petite réserve (équivalent à maximiser la plus petite réserve)
+    schedule = decode_schedule(x)
+    return -np.min(compute_reserves(schedule))
 
 
-# ---------- PROGRAMME PRINCIPAL ----------
-positions = []
-vitesses = []
-for i in range(nombre_particule):
-    position, vitesse = creation_particule()
-    positions.append(position)
-    vitesses.append(vitesse)
+def pso(num_particles, num_iterations, inertia_weight_min, inertia_weight_max, cognitive_coeff, social_coeff,
+        position_min, position_max, velocity_min, velocity_max):
+    # Initialiser les positions et les vitesses des particules de manière aléatoire
+    particles_position = np.random.uniform(position_min, position_max, size=(num_particles, n))
+    particles_velocity = np.random.uniform(velocity_min, velocity_max, size=(num_particles, n))
 
-# la meilleure position de chaque particule (pbest) et la meilleure du groupe (gbest)
-pbest = [p[:] for p in positions]
-pbest_valeur = [reserve(p) for p in positions]
-meilleur = pbest_valeur.index(max(pbest_valeur))
-gbest = pbest[meilleur][:]
-gbest_valeur = pbest_valeur[meilleur]
+    # Initialiser les meilleurs personnels
+    personal_best_positions = particles_position.copy()
+    personal_best_values = np.array([objective_function(p) for p in particles_position])
 
-for iteration in range(1, max_iteration + 1):
-    for i in range(nombre_particule):
-        for j in range(7):
-            r1 = random.random()
-            r2 = random.random()
-            # mise a jour de la vitesse
-            vitesses[i][j] = (w * vitesses[i][j]
-                              + c1 * r1 * (pbest[i][j] - positions[i][j])
-                              + c2 * r2 * (gbest[j] - positions[i][j]))
-            # mise a jour de la position
-            positions[i][j] = positions[i][j] + vitesses[i][j]
-            # on reste dans les limites (0 .. nombre de choix - 1)
-            if positions[i][j] < 0:
-                positions[i][j] = 0
-                vitesses[i][j] = 0
-            if positions[i][j] > nombre_choix(j) - 1:
-                positions[i][j] = nombre_choix(j) - 1
-                vitesses[i][j] = 0
+    # Initialiser le meilleur global
+    global_best_index = np.argmin(personal_best_values)
+    global_best_position = personal_best_positions[global_best_index, :].copy()
+    global_best_value = personal_best_values[global_best_index]
 
-        valeur = reserve(positions[i])
-        # mise a jour de pbest (on veut AUGMENTER la reserve)
-        if valeur > pbest_valeur[i]:
-            pbest[i] = positions[i][:]
-            pbest_valeur[i] = valeur
-            # mise a jour de gbest
-            if valeur > gbest_valeur:
-                gbest = positions[i][:]
-                gbest_valeur = valeur
+    history = [-global_best_value]
 
-    if iteration % 10 == 0:
-        print('iteration', iteration, ': meilleure reserve =', gbest_valeur)
+    for iteration in range(num_iterations):
+        # Poids d'inertie qui décroît de max vers min
+        inertia_weight = inertia_weight_max - (inertia_weight_max - inertia_weight_min) * (iteration / num_iterations)
 
-print()
-print('le meilleur individu est :', decoder(gbest))
-print('le meilleur score est :', gbest_valeur)
+        for i in range(num_particles):
+            r1, r2 = np.random.rand(n), np.random.rand(n)
+
+            # Mise à jour de la vitesse
+            new_velocity = (inertia_weight * particles_velocity[i, :]
+                            + cognitive_coeff * r1 * (personal_best_positions[i, :] - particles_position[i, :])
+                            + social_coeff * r2 * (global_best_position - particles_position[i, :]))
+            particles_velocity[i, :] = np.clip(new_velocity, velocity_min, velocity_max)
+
+            # Mise à jour de la position
+            particles_position[i, :] = np.clip(particles_position[i, :] + particles_velocity[i, :],
+                                               position_min, position_max)
+
+            # Mise à jour du meilleur personnel
+            current_value = objective_function(particles_position[i, :])
+            if current_value < personal_best_values[i]:
+                personal_best_values[i] = current_value
+                personal_best_positions[i, :] = particles_position[i, :]
+
+        # Mise à jour du meilleur global
+        global_best_index = np.argmin(personal_best_values)
+        if personal_best_values[global_best_index] < global_best_value:
+            global_best_value = personal_best_values[global_best_index]
+            global_best_position = personal_best_positions[global_best_index, :].copy()
+
+        history.append(-global_best_value)
+
+    return global_best_position, global_best_value, history
+
+
+def schedule_to_string(schedule):
+    # Affiche la cédule sous la forme du cours : 0110 0011 0001 ...
+    return " ".join("".join(str(b) for b in row) for row in schedule)
+
+
+if __name__ == "__main__":
+    np.random.seed(42)
+
+    # Vérification avec le chromosome d'exemple du cours : réserve minimale attendue = 20
+    exemple = np.array([[0, 1, 1, 0], [0, 0, 1, 1], [0, 0, 0, 1], [1, 0, 0, 0],
+                        [0, 1, 0, 0], [0, 0, 1, 0], [1, 0, 0, 0]])
+    print("Exemple du cours :", schedule_to_string(exemple),
+          "-> réserves", compute_reserves(exemple).tolist(),
+          "-> performance", max(0, np.min(compute_reserves(exemple))))
+
+    # Paramètres du PSO
+    num_particles = 50
+    num_iterations = 100
+    inertia_weight_min = 0.4
+    inertia_weight_max = 0.9
+    cognitive_coeff = 2.0
+    social_coeff = 2.0
+    position_min, position_max = 0.0, 0.999999
+    velocity_min, velocity_max = -0.3, 0.3
+
+    best_position, best_value, history = pso(num_particles, num_iterations,
+                                             inertia_weight_min, inertia_weight_max,
+                                             cognitive_coeff, social_coeff,
+                                             position_min, position_max,
+                                             velocity_min, velocity_max)
+
+    best_schedule = decode_schedule(best_position)
+    reserves = compute_reserves(best_schedule)
+    print("\nMeilleure cédule trouvée :", schedule_to_string(best_schedule))
+    print("Réserves par intervalle  :", reserves.tolist())
+    print("Performance (réserve min) :", max(0, int(np.min(reserves))))
+
+    # Vérification par recherche exhaustive (9216 combinaisons seulement)
+    best_exhaustive = max(
+        np.min(compute_reserves(np.array(combo)))
+        for combo in itertools.product(*[list(b) for b in possible_blocks])
+    )
+    print("Optimum exact (recherche exhaustive) :", int(best_exhaustive))
